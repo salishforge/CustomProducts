@@ -1,79 +1,155 @@
-# Client Merch Portals — Plan v0.1
+# Maker Marketplace Platform — Plan v0.2
 
-*Drafted 2026-12-20. Target codebase: `salishforge/CustomProducts` (Next.js 15, Neon/Drizzle, Stripe, WorkOS, Inngest). Not `salishforge-site`, which is the stopgap Worker that gets retired when CustomProducts takes the domain.*
+*Supersedes v0.1 ("Client Merch Portals"). Updated 2026-12-20. Target codebase: `salishforge/CustomProducts`, evolved in place. Salish Forge's own shop becomes the platform's first store and first producer.*
 
 ## Concept
 
-Selected clients get a public storefront on salishforge.com that sells their products under their branding. Their customers buy there. Salish Forge takes payment, produces, and ships directly to the buyer. The client sets retail prices, and Salish Forge charges the client a wholesale price per unit. The client keeps the difference.
+A three-sided marketplace for custom-made goods:
+
+- **Store owners** design products with the platform's generators (cup wraps, coin depth maps, images) and run their own branded merch store.
+- **Buyers** order from those stores.
+- **Producers** are vetted small shops. They pick up jobs, report progress, bid on larger projects, and earn reputation for quality and reliability.
+
+Salish Forge runs the platform and is also one of its producers.
+
+**Prior art.** The producer side follows Xometry's partner network: capability-matched, pre-quoted jobs on a job board, with access that ramps up as a shop's timeliness and quality scores improve. The consumer side resembles Printify, Fourthwall and Gelato Store Link, but those platforms have fixed catalogs and no open producer network. No existing platform combines design generators, hosted stores and a network of specialty makers (UV printing, laser, crystal engraving, leather).
 
 ## Decisions so far
 
 | Decision | Choice |
 |---|---|
-| Money model | Client sets retail; Salish Forge charges wholesale; client keeps the margin |
-| URL | `salishforge.com/s/<client-slug>`. Subdomains and custom domains are later phases |
-| Visibility | Per-store: **listed** (appears in a partner-shops directory, indexable) or **unlisted** (public link only, `noindex`, not linked from the main catalog) |
-| Product types | Client chooses per product: made-to-order, limited serialized edition, or pre-made stock |
-| Checkout | Guest checkout; carts are scoped to one storefront |
+| Codebase | Evolve CustomProducts |
+| Store URL | `salishforge.com/s/<store-slug>`. Custom domains later |
+| Store visibility | Per store: listed (directory, indexable) or unlisted (link only, `noindex`) |
+| Pricing to store owner | Store owner sets retail. Base cost = producer payout + platform fee. Store owner keeps retail − base cost − their share of the processing fee |
+| Fulfillment modes | Per product: made-to-order, limited serialized edition, or pre-made stock held by a producer |
+| Job assignment | Combination: **open claim** of pre-quoted small orders; **direct request**, where the store owner browses the producer directory and requests a specific producer; **RFQ/bids** for larger projects |
+| Producer onboarding | Vetted application plus a test-piece certification for each process before that process's jobs are visible |
+| Producer payout | Paid when the job ships with tracking, minus a holdback released after the dispute window |
+| Checkout | Guest checkout; each cart belongs to one store |
 
-## Money flow and tax
+## Money, tax and payouts
 
-Because buyers pay on Salish Forge's checkout for products the client lists and prices, Salish Forge very likely counts as a **marketplace facilitator** under Washington law. Under WA DOR rules, a facilitator collects and remits sales tax on facilitated sales, gives each seller a monthly report of their gross WA sales, and pays B&O tax on its facilitation income. **Have the CPA confirm this before launch.** The same analysis applies to other states as economic-nexus thresholds are crossed. Stripe Tax monitors those thresholds.
+- **Stripe Connect from the first multi-tenant release**, using separate charges and transfers. The buyer pays the platform. Store-owner margin and producer payout are transferred to their connected accounts on their own schedules: producers when the job ships, store owners on a periodic payout. Connect handles identity checks and 1099-K forms.
+- **Sales tax:** the platform is a marketplace facilitator. It collects and remits sales tax on facilitated sales (Stripe Tax) and sends each store owner a monthly gross-sales report. Confirm the details with the CPA, including producer-side B&O and multi-state nexus.
+- **Ledger:** one double-entry ledger with accounts for platform, each store, and each producer. Entry kinds: sale credit, producer payable, platform fee, holdback, holdback release, refund clawback, remake charge, payout, adjustment.
+- **Holdback:** a percentage of each producer payout, released after the dispute window. It funds remakes when output is defective.
+- **Guardrail:** retail can't be set below base cost plus the estimated processing fee.
 
-Per order, Salish Forge's Stripe account collects:
+## Job package: the core abstraction
 
-- **Retail subtotal**, priced by the client
-- **Shipping**, which goes to Salish Forge because it ships the order
-- **Sales tax**, collected by Stripe Tax and remitted by Salish Forge
+Generators produce an immutable, versioned **job package** that any qualified producer can execute:
 
-The client ledger is credited with retail minus wholesale minus the client's share of the processing fee. That share is pro-rated on the retail portion, or set as a flat percentage stated in the client agreement.
+- Process (UV print, fiber laser, CO2 or diode laser, subsurface crystal, DTF, leather) and material or blank
+- Dimensions and geometry (for example, tumbler diameter, with the overlap correction applied)
+- Layers stored in R2 (color, white, gloss, and the glow-open mask), DPI and physical-size metadata, depth maps for coins, plus the serial overlay zone
+- A proof image and a validation report
+- Required capability tags
 
-**Payouts:** at first, a monthly manual payout plus the required monthly gross-sales report. Phase 2 automates transfers with Stripe Connect.
+**Producer capability profiles** list each shop's machines, processes, maximum sizes, materials and certified processes. They decide which jobs a producer is eligible for. Machine-specific rules become automated validation against those profiles: white-mask polarity, EufyStudio's per-image white toggle, embedded DPI. The LaserFace settings database supplies per-machine parameters.
 
-**Pricing guardrail:** the admin UI refuses a retail price below wholesale plus the estimated processing fee.
+## Job lifecycle (also the buyer's tracking)
 
-**Refunds and defects:**
+`pending_assignment → offered / claimable / rfq_open → claimed → in_production → qc_submitted (photo required) → shipped (platform-bought label and tracking) → delivered → completed`
 
-- On a refund, the client's credit for that order is clawed back.
-- Production defects are Salish Forge's cost and don't touch the client's margin.
-- Made-to-order and personalized goods are final sale except for defects.
+Side states: `declined`, `claim_expired → back to board`, `disputed`, `remake`, `cancelled`.
 
-## Data model (additions to `drizzle/schema.ts`)
+- Every transition writes an append-only `job_events` row (with optional photos). The buyer's order page and notification emails read from it.
+- **Open claim:** payout is pre-quoted from a per-template formula (material + machine time + handling). The claim expires if production hasn't started by the deadline.
+- **Direct request:** offered to one producer, who can accept, decline or counter-quote. On timeout it falls back to the open board, if the store owner allows that.
+- **RFQ:** a project spec with quantity and deadline, either open to certified producers or invite-only. Producers bid price, lead time and notes, and the store owner awards the job.
+- **Labels:** bought through EasyPost or Shippo, from the producer's ship-from address. Packing slips carry the store's branding.
 
-- **`storefronts`**: `id`, `slug` (unique), `client_name`, `status` (draft / live / paused / closed), `listed` (bool), branding (logo asset, accent color, hero image, blurb), contact email, `fee_share_bps`, `payout_method`, timestamps.
-- **`storefront_products`**: `storefront_id`, `product_variant_id` (base blank), client artwork asset refs (print-ready layers), `retail_price_cents`, `wholesale_price_cents`, `fulfillment_mode` enum (`made_to_order` | `limited_edition` | `stocked`), `edition_size`, `edition_sold`, `stock_on_hand`, `sort`, `status`.
-- **Edition serials**: a `storefront_edition_serials` row is assigned to each unit when the order is paid, using an atomic increment under a row lock so the edition can't oversell. The serial and maker's mark go onto the print file as an overlay. This matches the existing per-unit serial band on the tumbler wraps.
-- **Stocked items**: `stock_on_hand` is decremented atomically when the order is paid. A limited hold during checkout prevents overselling.
-- **`carts` / `orders`**: add a nullable `storefront_id`. Each `order_item` snapshots retail, wholesale, and the client credit, following the existing snapshot convention.
-- **`client_ledger_entries`**: `storefront_id`, `order_id` (nullable), `kind` (sale_credit / refund_clawback / payout / adjustment), `amount_cents`, `currency`. The balance is the sum of the entries.
-- **`client_payouts`**: period, amount, method, reference, and the generated monthly sales report (stored in R2).
+## Reputation
 
-## Routes
+- Per producer and per process: on-time ship rate, QC pass rate, defect and remake rate, buyer rating, jobs completed, and response time on requests and RFQs.
+- **Tiers** gate job size and RFQ access. New producers start on small claims, as with Xometry's ramp.
+- Ratings come only from completed jobs. Store owners rate producers and buyers rate products. Disputed outcomes are weighted by the resolution.
 
-- `app/s/[storeSlug]/`: store home, product pages, cart, and checkout, all themed from the storefront's branding tokens.
-- `app/admin/storefronts/`: create and edit stores, manage products and pricing, view the ledger, run monthly payouts and reports.
-- Production queue and order detail get a storefront badge. Packing slips carry the client's branding, with Salish Forge's PO Box as the return address.
-- Stripe Checkout metadata carries `storefront_id`. The existing idempotent webhook writes the ledger credits in the same transaction that marks the order paid.
+## Trust, safety and legal
+
+- **IP:** register a DMCA agent and build a takedown flow that disables the product and cancels its open jobs. Designs are screened (automated, then manual where flagged) before a job reaches any producer. Store owners warrant they have rights to their artwork. Producers can refuse a job and report it.
+- **Product safety:** drinkware and other food-contact items need material and ink guidance (exterior-only print zones, approved blanks list). Product-liability coverage for producer-made goods needs a decision.
+- **Agreements:** store-owner terms, producer agreement (quality standards, SLA, holdback, IP refusal rights, insurance), and buyer terms (final sale except defects).
+
+## Data model (additions and changes to `drizzle/schema.ts`)
+
+**Tenancy**
+
+- `organizations`: kind = `store` | `producer` | `platform`, mapped to WorkOS organizations
+- `memberships`: role per organization
+
+**Stores**
+
+- `stores`: organization, slug, branding, `listed`, status, Connect account, fee share
+- `store_products`: product template, design, job package, `retail_price_cents`, `fulfillment_mode`, edition size and sold count, stock (with the holding producer), default assignment mode, preferred producer
+
+**Catalog and design**
+
+- `product_templates`: generalizes `products`, variants and decoration zones. Each template is a blank plus a process, required capabilities and a payout formula.
+- `job_packages`: immutable and versioned; holds spec JSON, R2 layer keys, proof, validation report and capability tags
+
+**Producers**
+
+- `producers`: organization, status (applicant / active / suspended), ship-from address, Connect account, capacity, lead time
+- `producer_machines`
+- `producer_certifications`: process, test job, reviewer, status, expiry
+
+**Work**
+
+- `jobs`: order item, job package, mode, state, producer, payout snapshot, due date, claim expiry
+- `job_events`
+- `rfqs`, `bids`
+- `job_reviews`
+- `disputes`
+
+**Money**
+
+- `ledger_accounts`, `ledger_entries`
+- `payouts`
+- `holdbacks`: release date
+
+**Reputation**
+
+- `producer_metrics`: a materialized rollup per producer per process
+
+`orders` and `order_items` keep the snapshot convention and gain store and job references.
+
+## Front ends
+
+- `/s/[store]`: the buyer storefront, cart, checkout and order tracking
+- `/studio`: for store owners: generators and designs, products, pricing, producer directory and requests, RFQs, sales, payouts
+- `/produce`: the producer workcenter: job board (filtered by capability), active jobs, QC photo upload, labels, RFQs and bids, payouts, profile, machines, certifications, metrics
+- `/admin`: platform operations: producer vetting, certification review, moderation and takedowns, disputes, fees, templates
 
 ## Phases
 
-0. **Prerequisite:** CustomProducts deployed on salishforge.com.
-1. **Admin-managed stores.** John creates every store and product. Path URLs, listed/unlisted, all three fulfillment modes, ledger, manual monthly payout plus report. Pilot with one client.
-2. **Client portal.** WorkOS organization per client, read-only sales and ledger dashboard, product requests, Stripe Connect payouts.
-3. **Growth.** Subdomains or custom domains through the Vercel domains API, client artwork upload through Wrap Studio, optional buyer personalization on client products.
+0. **CustomProducts live** as the Salish Forge store, single producer.
+1. **Multi-tenant foundation:**
+   - organizations and roles
+   - invited store owners with `/s/` stores and `/studio`
+   - job packages from the generators
+   - jobs with lifecycle and buyer tracking
+   - ledger and Stripe Connect payouts to store owners
 
-## Client agreement (needed before the first store goes live)
-
-- Wholesale price sheet, and how changes are announced
-- The client warrants it owns or has licensed all artwork and marks, and indemnifies Salish Forge
-- Payout schedule, the fee share, and the refund clawback
-- Final-sale and defect policy shown to buyers
-- Lead times per fulfillment mode
-- Right to pause a store
+   Salish Forge is the only producer in this phase.
+2. **Invited producers:**
+   - applications, machine profiles and test-piece certification
+   - the open claim board with pre-quoted payouts
+   - QC photos, label purchasing, producer payouts and the holdback
+3. **Choice and scale:**
+   - producer directory and direct requests
+   - RFQ and bidding
+   - reputation tiers
+   - disputes and remakes
+4. **Growth:** self-serve store-owner signup, custom domains, more generators and processes.
 
 ## Open questions
 
-- Is the client's margin paid out net of the processing fee share, or does Salish Forge absorb processing fees in the wholesale price?
-- Does the edition cap span all channels (website plus wholesale and live sales), or only the storefront?
-- Pilot client and pilot SKUs?
-- The CustomProducts `CLAUDE.md` points to an implementation plan at `~/.claude/plans/salishforge-is-a-small-jiggly-hamming.md`. It isn't in the repo, so this feature needs to be added to that plan on the dev machine.
+- Payout formula inputs per template, and who maintains them
+- Platform fee structure: a percentage of retail, a fixed amount per item, or both
+- Do buyers ever see the producer's identity, or only the store's brand?
+- Producer geography at launch (US only?) and routing by distance to the buyer
+- Does an edition cap span channels outside the platform?
+- Pilot store owners and pilot producers
+- The implementation plan referenced by CustomProducts `CLAUDE.md` (`~/.claude/plans/salishforge-is-a-small-jiggly-hamming.md`) lives on the dev machine and needs this plan folded into it
