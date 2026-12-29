@@ -11,6 +11,7 @@ import { ingestGenerationOutput } from "@/inngest/functions/ingest-generation-ou
 import { generatePrintFiles } from "@/inngest/functions/generate-print-files";
 import { fanOutPrintFiles } from "@/inngest/functions/fan-out-print-files";
 import { sendOrderConfirmation } from "@/inngest/functions/send-order-confirmation";
+import { sendOrderShipped } from "@/inngest/functions/send-order-shipped";
 
 export const { GET, POST, PUT } = serve({
   client: inngest,
@@ -20,5 +21,6 @@ export const { GET, POST, PUT } = serve({
     generatePrintFiles,
     fanOutPrintFiles,
     sendOrderConfirmation,
+    sendOrderShipped,
   ],
 });

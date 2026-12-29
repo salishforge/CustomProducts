@@ -122,8 +122,7 @@ export default async function AdminStorePage({ params }: { params: Promise<{ id:
           {formatPriceCents(Math.abs(balance))}
         </p>
         <p className="mt-1 text-sm text-[color:var(--color-ink-600)]">
-          {balance >= 0 ? `You owe ${store.name}` : `${store.name} owes you`}. Refunds
-          aren&rsquo;t deducted automatically yet: record them as an adjustment.
+          {balance >= 0 ? `You owe ${store.name}` : `${store.name} owes you`}.
         </p>
         {entries.length > 0 ? (
           <table className="mt-6 w-full border-collapse text-sm nums-tabular">

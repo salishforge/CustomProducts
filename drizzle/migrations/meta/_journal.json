@@ -29,6 +29,13 @@
       "when": 1798533294899,
       "tag": "0003_client_stores",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798534365565,
+      "tag": "0004_jobs_and_refunds",
+      "breakpoints": true
     }
   ]
 }

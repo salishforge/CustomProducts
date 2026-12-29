@@ -5,7 +5,8 @@
  * on order.paid. For each line item, resolves the variant's decoration zones
  * + print specs, composes the vendor-shaped file(s) per decoration method,
  * persists them to fixture storage (R2 in production), and updates
- * order_items.print_ready_files + production_status='files_ready'.
+ * order_items.print_ready_files. The job's state is left alone, so replaying
+ * this for a job already on the bench doesn't move it back.
  */
 
 import { eq } from "drizzle-orm";
@@ -56,10 +57,6 @@ export const generatePrintFiles = inngest.createFunction(
         { orderId, orderItemId },
         "no customization snapshot — buy-as-shown line, skipping print files",
       );
-      await db
-        .update(orderItems)
-        .set({ productionStatus: "files_ready" })
-        .where(eq(orderItems.id, orderItemId));
       await step.sendEvent("notify-ready", {
         name: "order.print_files_ready",
         data: { orderId, orderItemId },
@@ -80,10 +77,7 @@ export const generatePrintFiles = inngest.createFunction(
     await step.run("persist-paths", async () => {
       await db
         .update(orderItems)
-        .set({
-          printReadyFiles: stored,
-          productionStatus: "files_ready",
-        })
+        .set({ printReadyFiles: stored })
         .where(eq(orderItems.id, orderItemId));
     });
 

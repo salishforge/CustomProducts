@@ -3,6 +3,8 @@
  * (from-checkout.ts) and the client stores' (from-store-checkout.ts).
  */
 
+import { randomBytes } from "node:crypto";
+
 import type Stripe from "stripe";
 import { eq, sql } from "drizzle-orm";
 
@@ -34,6 +36,11 @@ export async function ensureCustomer(email: string, displayName: string | null):
     displayName,
   });
   return id;
+}
+
+/** For orders.tracking_token: the link is the only credential. */
+export function newTrackingToken(): string {
+  return randomBytes(24).toString("base64url");
 }
 
 export function paymentIntentId(cs: Stripe.Checkout.Session): string | null {
