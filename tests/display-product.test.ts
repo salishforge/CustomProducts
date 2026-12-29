@@ -38,8 +38,9 @@ describe("formatPriceCents", () => {
     assert.equal(formatPriceCents(4200), "$42");
   });
 
-  it("rounds to the nearest dollar", () => {
-    assert.equal(formatPriceCents(4250), "$43");
+  it("shows the exact cents when there are any", () => {
+    assert.equal(formatPriceCents(4250), "$42.50");
+    assert.equal(formatPriceCents(2499), "$24.99");
   });
 
   it("defaults to USD", () => {

@@ -24,6 +24,7 @@ import {
   pgSchema,
   uniqueIndex,
   index,
+  check,
   customType,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
@@ -432,6 +433,9 @@ export const carts = pgTable(
     id: id(),
     customerId: fkOptional("customer_id"),
     sessionToken: text("session_token"),
+    /** Null = the main Salishforge catalog. A shopper holds at most one open
+     *  cart per store, so lines from different stores never mix. */
+    storeId: fkOptional("store_id"),
     currency: moneyCurrency(),
     status: cartStatusEnum("status").notNull().default("open"),
     createdAt: createdAt(),
@@ -441,6 +445,7 @@ export const carts = pgTable(
     index("carts_customer_idx").on(t.customerId),
     index("carts_session_idx").on(t.sessionToken),
     index("carts_status_idx").on(t.status),
+    index("carts_store_idx").on(t.storeId),
   ],
 );
 
@@ -451,6 +456,8 @@ export const cartItems = pgTable(
     cartId: fkRequired("cart_id"),
     productVariantId: fkRequired("product_variant_id"),
     designDraftId: fkOptional("design_draft_id"),
+    /** Set only on lines in a store cart. */
+    storeProductId: fkOptional("store_product_id"),
     quantity: integer("quantity").notNull().default(1),
     unitPriceCents: cents("unit_price_cents"),
     createdAt: createdAt(),
@@ -469,6 +476,8 @@ export const orders = pgTable(
     customerId: fkRequired("customer_id"),
     /** Human-readable, e.g., "SF-2026-0001". */
     orderNumber: text("order_number").notNull(),
+    /** Null = sold by Salishforge directly. */
+    storeId: fkOptional("store_id"),
     status: orderStatusEnum("status").notNull().default("pending_payment"),
     subtotalCents: cents("subtotal_cents"),
     taxCents: integer("tax_cents").notNull().default(0),
@@ -496,6 +505,7 @@ export const orders = pgTable(
     uniqueIndex("orders_stripe_pi_uniq").on(t.stripePaymentIntentId),
     index("orders_customer_idx").on(t.customerId),
     index("orders_status_idx").on(t.status),
+    index("orders_store_idx").on(t.storeId),
   ],
 );
 
@@ -518,6 +528,14 @@ export const orderItems = pgTable(
     /** Frozen design_drafts.design_state; null for "buy as shown" lines. */
     customizationSnapshot: jsonb("customization_snapshot"),
     mockupImageId: fkOptional("mockup_image_id"),
+    /** Store lines only: how this line's retail splits, frozen at checkout.
+     *  All are line totals. lineTotalCents = payout + platform fee +
+     *  processing fee + store credit. */
+    storeProductId: fkOptional("store_product_id"),
+    producerPayoutCents: integer("producer_payout_cents"),
+    platformFeeCents: integer("platform_fee_cents"),
+    processingFeeCents: integer("processing_fee_cents"),
+    storeCreditCents: integer("store_credit_cents"),
     /** [{kind:'pdf'|'svg'|'png'|'depth_map', r2_key, generated_at}] */
     printReadyFiles: jsonb("print_ready_files")
       .notNull()
@@ -676,6 +694,267 @@ export const themeRevisions = pgTable(
 );
 
 // -----------------------------------------------------------------------------
+// 20. organizations — tenancy root for the marketplace
+//
+// See docs/plans/client-merch-portals.md. A store belongs to an organization;
+// producers will too. workos_organization_id stays null until store owners get
+// their own sign-in.
+// -----------------------------------------------------------------------------
+
+export const organizationKindEnum = pgEnum("organization_kind", [
+  "platform",
+  "store",
+  "producer",
+]);
+
+export const organizations = pgTable(
+  "organizations",
+  {
+    id: id(),
+    kind: organizationKindEnum("kind").notNull(),
+    name: text("name").notNull(),
+    workosOrganizationId: text("workos_organization_id"),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("organizations_workos_uniq").on(t.workosOrganizationId)],
+);
+
+// -----------------------------------------------------------------------------
+// 21. stores + store_products — client-branded storefronts at /s/[slug]
+// -----------------------------------------------------------------------------
+
+export const storeStatusEnum = pgEnum("store_status", [
+  "draft",
+  "live",
+  "paused",
+  "closed",
+]);
+
+export const stores = pgTable(
+  "stores",
+  {
+    id: id(),
+    organizationId: fkRequired("organization_id"),
+    slug: text("slug").notNull(),
+    name: text("name").notNull(),
+    blurb: text("blurb"),
+    status: storeStatusEnum("status").notNull().default("draft"),
+    /** Listed stores appear in /shops and the sitemap; unlisted are link-only
+     *  and noindex. */
+    listed: boolean("listed").notNull().default(false),
+    /** Cloudflare Images id. */
+    logoImageId: text("logo_image_id"),
+    /** #rrggbb. The client's color, not a second Salishforge accent: it is
+     *  only ever applied inside that store's own pages. */
+    accentColor: text("accent_color"),
+    contactEmail: citext("contact_email").notNull(),
+    /** Flat rate per order. Shipping is Salishforge's: it ships the order. */
+    flatShippingCents: cents("flat_shipping_cents"),
+    /** Share of the card-processing fee on retail that the store bears.
+     *  10000 = all of it, 0 = Salishforge absorbs it. */
+    processingFeeShareBps: integer("processing_fee_share_bps")
+      .notNull()
+      .default(10000),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("stores_slug_uniq").on(t.slug),
+    index("stores_status_idx").on(t.status),
+    check(
+      "stores_fee_share_range",
+      sql`${t.processingFeeShareBps} between 0 and 10000`,
+    ),
+    check("stores_shipping_nonneg", sql`${t.flatShippingCents} >= 0`),
+  ],
+);
+
+export const fulfillmentModeEnum = pgEnum("fulfillment_mode", [
+  "made_to_order",
+  "limited_edition",
+  "stocked",
+]);
+
+export const storeProducts = pgTable(
+  "store_products",
+  {
+    id: id(),
+    storeId: fkRequired("store_id"),
+    /** The blank this is made on. */
+    productVariantId: fkRequired("product_variant_id"),
+    slug: text("slug").notNull(),
+    name: text("name").notNull(),
+    description: text("description"),
+    /** Cloudflare Images id. */
+    imageId: text("image_id"),
+    /** Copied from a design draft when attached. Drafts are overwritten by the
+     *  next customizer save, so a live product can't point at one. */
+    designSnapshot: jsonb("design_snapshot"),
+    /** Set by the store owner. */
+    retailPriceCents: cents("retail_price_cents"),
+    /** Base cost to the store = producer payout + platform fee. */
+    producerPayoutCents: cents("producer_payout_cents"),
+    platformFeeCents: cents("platform_fee_cents"),
+    fulfillmentMode: fulfillmentModeEnum("fulfillment_mode")
+      .notNull()
+      .default("made_to_order"),
+    /** limited_edition only. Counts units sold through this store. */
+    editionSize: integer("edition_size"),
+    unitsSold: integer("units_sold").notNull().default(0),
+    /** stocked only. */
+    stockOnHand: integer("stock_on_hand"),
+    status: productStatusEnum("status").notNull().default("draft"),
+    sortOrder: integer("sort_order").notNull().default(0),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("store_products_slug_uniq").on(t.storeId, t.slug),
+    index("store_products_variant_idx").on(t.productVariantId),
+    check(
+      "store_products_prices",
+      sql`${t.retailPriceCents} > 0 and ${t.producerPayoutCents} >= 0 and ${t.platformFeeCents} >= 0`,
+    ),
+    check(
+      "store_products_mode_fields",
+      sql`(${t.fulfillmentMode} <> 'limited_edition' or coalesce(${t.editionSize}, 0) > 0) and (${t.fulfillmentMode} <> 'stocked' or coalesce(${t.stockOnHand}, -1) >= 0)`,
+    ),
+  ],
+);
+
+// -----------------------------------------------------------------------------
+// 22. store_checkouts + store_checkout_lines
+//
+// Frozen when the buyer goes to Stripe. The order is built from these rows, not
+// from the cart, so a cart edited (or a price changed) while Stripe's page is
+// open can't alter what was paid for. Lines of an open, unexpired checkout also
+// act as the stock hold that keeps editions from overselling.
+// -----------------------------------------------------------------------------
+
+export const storeCheckoutStatusEnum = pgEnum("store_checkout_status", [
+  "open",
+  "completed",
+  "expired",
+]);
+
+export const storeCheckouts = pgTable(
+  "store_checkouts",
+  {
+    id: id(),
+    storeId: fkRequired("store_id"),
+    cartId: fkRequired("cart_id"),
+    stripeCheckoutSessionId: text("stripe_checkout_session_id"),
+    status: storeCheckoutStatusEnum("status").notNull().default("open"),
+    /** Holds lapse here. Slightly later than the Stripe session's own expiry. */
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("store_checkouts_stripe_uniq").on(t.stripeCheckoutSessionId),
+    index("store_checkouts_cart_idx").on(t.cartId),
+    index("store_checkouts_open_idx").on(t.status, t.expiresAt),
+  ],
+);
+
+export const storeCheckoutLines = pgTable(
+  "store_checkout_lines",
+  {
+    id: id(),
+    checkoutId: fkRequired("checkout_id"),
+    storeProductId: fkRequired("store_product_id"),
+    quantity: integer("quantity").notNull(),
+    /** Per unit. */
+    retailPriceCents: cents("retail_price_cents"),
+    producerPayoutCents: cents("producer_payout_cents"),
+    platformFeeCents: cents("platform_fee_cents"),
+    /** Whole line: the fixed part of the fee doesn't divide per unit. */
+    processingFeeCents: cents("processing_fee_cents"),
+  },
+  (t) => [
+    index("store_checkout_lines_checkout_idx").on(t.checkoutId),
+    index("store_checkout_lines_product_idx").on(t.storeProductId),
+  ],
+);
+
+// -----------------------------------------------------------------------------
+// 23. edition_serials — one row per numbered unit sold
+// -----------------------------------------------------------------------------
+
+export const editionSerials = pgTable(
+  "edition_serials",
+  {
+    id: id(),
+    storeProductId: fkRequired("store_product_id"),
+    serial: integer("serial").notNull(),
+    orderItemId: fkRequired("order_item_id"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("edition_serials_uniq").on(t.storeProductId, t.serial),
+    index("edition_serials_item_idx").on(t.orderItemId),
+  ],
+);
+
+// -----------------------------------------------------------------------------
+// 24. ledger — double entry, append-only
+//
+// amount_cents is signed: debits positive, credits negative. The entries of one
+// transaction_id always sum to zero; lib/ledger/post.ts is the only writer and
+// enforces it. A store's balance owed is the negated sum of its payable account.
+// -----------------------------------------------------------------------------
+
+export const ledgerAccountKindEnum = pgEnum("ledger_account_kind", [
+  "stripe_clearing",
+  "store_payable",
+  "producer_payable",
+  "platform_revenue",
+  "shipping_revenue",
+  "sales_tax_payable",
+  "processing_fee_recovery",
+]);
+
+export const ledgerEntryKindEnum = pgEnum("ledger_entry_kind", [
+  "sale",
+  "payout",
+  "adjustment",
+]);
+
+export const ledgerAccounts = pgTable(
+  "ledger_accounts",
+  {
+    id: id(),
+    /** "store_payable:<store id>", or the bare kind for platform accounts. */
+    key: text("key").notNull(),
+    kind: ledgerAccountKindEnum("kind").notNull(),
+    storeId: fkOptional("store_id"),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("ledger_accounts_key_uniq").on(t.key)],
+);
+
+export const ledgerEntries = pgTable(
+  "ledger_entries",
+  {
+    id: id(),
+    transactionId: text("transaction_id").notNull(),
+    accountId: fkRequired("account_id"),
+    kind: ledgerEntryKindEnum("kind").notNull(),
+    orderId: fkOptional("order_id"),
+    amountCents: cents("amount_cents"),
+    currency: moneyCurrency(),
+    memo: text("memo"),
+    /** Operator email, or 'system'. */
+    actor: text("actor").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("ledger_entries_account_idx").on(t.accountId, t.createdAt),
+    index("ledger_entries_transaction_idx").on(t.transactionId),
+    index("ledger_entries_order_idx").on(t.orderId),
+  ],
+);
+
+// -----------------------------------------------------------------------------
 // Type exports
 // -----------------------------------------------------------------------------
 
@@ -709,3 +988,10 @@ export type FeaturedProduct = typeof featuredProducts.$inferSelect;
 export type NewFeaturedProduct = typeof featuredProducts.$inferInsert;
 export type ThemeRevision = typeof themeRevisions.$inferSelect;
 export type NewThemeRevision = typeof themeRevisions.$inferInsert;
+export type Organization = typeof organizations.$inferSelect;
+export type Store = typeof stores.$inferSelect;
+export type StoreProduct = typeof storeProducts.$inferSelect;
+export type StoreCheckout = typeof storeCheckouts.$inferSelect;
+export type StoreCheckoutLine = typeof storeCheckoutLines.$inferSelect;
+export type LedgerEntry = typeof ledgerEntries.$inferSelect;
+export type LedgerAccountKind = (typeof ledgerAccountKindEnum.enumValues)[number];

@@ -12,6 +12,7 @@ import {
   customers,
   orderItems,
   orders,
+  stores,
   type Order,
   type OrderItem,
 } from "@/drizzle/schema";
@@ -53,6 +54,18 @@ export const sendOrderConfirmation = inngest.createFunction(
       return { ok: false, reason: "no_customer" };
     }
 
+    const storeId = order.storeId;
+    const storeName = storeId
+      ? await step.run("load-store", async () => {
+          const [row] = await db
+            .select({ name: stores.name })
+            .from(stores)
+            .where(eq(stores.id, storeId))
+            .limit(1);
+          return row?.name ?? null;
+        })
+      : null;
+
     const apiKey = process.env.RESEND_API_KEY;
     if (!apiKey) {
       logger.warn({ orderId }, "RESEND_API_KEY not set; skipping email send");
@@ -67,6 +80,7 @@ export const sendOrderConfirmation = inngest.createFunction(
       items: items as unknown as OrderItem[],
       customerName: customer.displayName,
       appUrl: process.env.NEXT_PUBLIC_APP_URL ?? "https://salishforge.com",
+      storeName,
     });
 
     const from = process.env.RESEND_FROM_EMAIL ?? "orders@salishforge.com";
@@ -80,7 +94,7 @@ export const sendOrderConfirmation = inngest.createFunction(
         body: JSON.stringify({
           from,
           to: customer.email,
-          subject: `Order ${order.orderNumber} · Salishforge`,
+          subject: `Order ${order.orderNumber} · ${storeName ?? "Salishforge"}`,
           html,
         }),
       });

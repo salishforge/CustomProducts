@@ -39,6 +39,7 @@ const NAV_GROUPS: Array<{
   {
     label: "Commerce",
     items: [
+      { href: "/admin/stores", label: "Client stores" },
       { href: "/admin/orders", label: "Orders" },
       { href: "/admin/production", label: "Production board" },
     ],

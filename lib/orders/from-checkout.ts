@@ -10,46 +10,27 @@
  */
 
 import type Stripe from "stripe";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 import { db } from "@/lib/db/client";
 import { newId } from "@/lib/db/id";
 import {
   cartItems,
   carts,
-  customers,
   designDrafts,
   orderItems,
   orders,
   productVariants,
   products,
 } from "@/drizzle/schema";
-import { inngest } from "@/inngest/client";
-
-async function nextOrderNumber(): Promise<string> {
-  const yr = new Date().getFullYear();
-  const rows = await db.execute<{ count: number }>(
-    sql`SELECT count(*)::int as count FROM orders WHERE order_number LIKE ${"SF-" + yr + "-%"}`,
-  );
-  const seq = (rows[0]?.count ?? 0) + 1;
-  return `SF-${yr}-${String(seq).padStart(4, "0")}`;
-}
-
-async function ensureCustomer(email: string, displayName: string | null): Promise<string> {
-  const [existing] = await db
-    .select()
-    .from(customers)
-    .where(eq(customers.email, email))
-    .limit(1);
-  if (existing) return existing.id;
-  const id = newId();
-  await db.insert(customers).values({
-    id,
-    email,
-    displayName,
-  });
-  return id;
-}
+import {
+  announceOrderPaid,
+  ensureCustomer,
+  findOrderIdByPaymentIntent,
+  nextOrderNumber,
+  paymentIntentId,
+  shippingAddressFrom,
+} from "@/lib/orders/shared";
 
 export async function createOrderFromCheckoutSession(
   cs: Stripe.Checkout.Session,
@@ -89,18 +70,6 @@ export async function createOrderFromCheckoutSession(
   const shippingCents = cs.total_details?.amount_shipping ?? 0;
   const totalCents = cs.amount_total ?? subtotalCents + taxCents + shippingCents;
 
-  const shippingAddress = cs.shipping_details?.address
-    ? {
-        name: cs.shipping_details.name,
-        line1: cs.shipping_details.address.line1,
-        line2: cs.shipping_details.address.line2,
-        city: cs.shipping_details.address.city,
-        region: cs.shipping_details.address.state,
-        postalCode: cs.shipping_details.address.postal_code,
-        country: cs.shipping_details.address.country,
-      }
-    : null;
-
   // Order creation is transactional: the order row, its items, draft-status
   // updates, and cart conversion commit together or not at all. Without it, a
   // mid-loop failure would leave a paid order with partial items and an
@@ -120,10 +89,9 @@ export async function createOrderFromCheckoutSession(
         taxCents,
         shippingCents,
         totalCents,
-        stripePaymentIntentId:
-          typeof cs.payment_intent === "string" ? cs.payment_intent : cs.payment_intent?.id ?? null,
+        stripePaymentIntentId: paymentIntentId(cs),
         stripeCheckoutSessionId: cs.id,
-        shippingAddress,
+        shippingAddress: shippingAddressFrom(cs),
         billingAddress: null,
         placedAt: new Date(),
         paidAt: new Date(),
@@ -133,7 +101,7 @@ export async function createOrderFromCheckoutSession(
 
     const oid = inserted[0]?.id;
     // Duplicate webhook — order already exists; commit the empty txn.
-    if (!oid) return null;
+    if (!oid) return findOrderIdByPaymentIntent(tx, paymentIntentId(cs));
 
     for (const line of lines) {
       const unitPriceCents = line.item.unitPriceCents;
@@ -180,10 +148,7 @@ export async function createOrderFromCheckoutSession(
 
   // Fan out only after the order is durably committed, so a rolled-back order
   // never triggers print-file generation or the confirmation email.
-  await inngest.send({
-    name: "order.paid",
-    data: { orderId: resolvedOrderId },
-  });
+  await announceOrderPaid(resolvedOrderId);
 
   return resolvedOrderId;
 }
