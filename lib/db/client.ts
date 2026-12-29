@@ -49,4 +49,9 @@ export const db: DrizzleClient = new Proxy({} as DrizzleClient, {
   },
 });
 
+/** A transaction handle, for helpers that must run inside a caller's. */
+export type Tx = Parameters<Parameters<DrizzleClient["transaction"]>[0]>[0];
+/** For reads that work either way. */
+export type DbOrTx = DrizzleClient | Tx;
+
 export { schema };

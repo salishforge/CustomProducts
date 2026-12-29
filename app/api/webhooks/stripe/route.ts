@@ -5,12 +5,15 @@
  *   call `.text()` on the request and don't go through any JSON middleware).
  * - Verifies the signature against STRIPE_WEBHOOK_SECRET.
  * - Idempotency: writes (provider, event_id) to webhook_events with a UNIQUE
- *   constraint before doing work. Duplicate deliveries become no-ops.
+ *   constraint before doing work. Duplicate deliveries become no-ops. If the
+ *   work then fails, the row is removed so Stripe's retry is not mistaken for
+ *   a duplicate; order creation is itself idempotent on the payment intent.
  * - Translates Stripe events into Inngest events that downstream functions
  *   consume.
  */
 
 import type Stripe from "stripe";
+import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 
 import { db } from "@/lib/db/client";
@@ -42,31 +45,36 @@ export async function POST(request: Request): Promise<Response> {
     return NextResponse.json({ error: `invalid signature: ${message}` }, { status: 400 });
   }
 
-  // Idempotency gate. If the unique-index insert fails, this is a duplicate
-  // delivery — return 200 so Stripe stops retrying.
-  try {
-    await db.insert(webhookEvents).values({
+  // Idempotency gate. No row back means this event was already claimed. A
+  // database error throws instead, so Stripe retries.
+  const claimed = await db
+    .insert(webhookEvents)
+    .values({
       id: newId(),
       provider: "stripe",
       eventId: event.id,
       payloadSummary: { type: event.type, livemode: event.livemode },
-    });
-  } catch {
-    return NextResponse.json({ ok: true, duplicate: true });
+    })
+    .onConflictDoNothing({ target: [webhookEvents.provider, webhookEvents.eventId] })
+    .returning({ id: webhookEvents.id });
+  const claim = claimed[0];
+  if (!claim) return NextResponse.json({ ok: true, duplicate: true });
+
+  try {
+    await handleEvent(event);
+  } catch (err) {
+    console.error("[stripe] event failed; releasing it for retry", event.id, err);
+    await db.delete(webhookEvents).where(eq(webhookEvents.id, claim.id));
+    return NextResponse.json({ error: "processing failed" }, { status: 500 });
   }
 
+  return NextResponse.json({ ok: true });
+}
+
+async function handleEvent(event: Stripe.Event): Promise<void> {
   switch (event.type) {
     case "checkout.session.completed": {
-      const cs = event.data.object as Stripe.Checkout.Session;
-      const orderId = await createOrderFromCheckoutSession(cs);
-      if (!orderId) {
-        // Either no cart metadata, no email, or duplicate. Already logged
-        // inside the helper.
-      }
-      break;
-    }
-    case "payment_intent.succeeded": {
-      // Already handled via checkout.session.completed; ignore the dup signal.
+      await createOrderFromCheckoutSession(event.data.object);
       break;
     }
     default:
@@ -74,6 +82,4 @@ export async function POST(request: Request): Promise<Response> {
       // doesn't retry, but we don't pretend to process them.
       break;
   }
-
-  return NextResponse.json({ ok: true });
 }
