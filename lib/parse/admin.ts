@@ -36,7 +36,7 @@ const featuredSlotValues = [
 ] as const;
 
 /** URL-safe slug: lowercase letters, digits, hyphens; cannot start/end with a hyphen. */
-const slugSchema = z
+export const slugSchema = z
   .string()
   .min(2)
   .max(80)

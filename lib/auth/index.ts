@@ -25,11 +25,21 @@ export async function requireSession() {
   return session;
 }
 
+function isAdminEmail(email: string | undefined): boolean {
+  return email !== undefined && ADMIN_EMAIL_ALLOWLIST.includes(email.toLowerCase());
+}
+
+/** Whether the visitor is the operator. For pages that show the operator more,
+ *  not for guarding actions: those use requireAdmin. */
+export async function isAdmin(): Promise<boolean> {
+  const session = await getSession().catch(() => null);
+  return isAdminEmail(session?.user?.email);
+}
+
 /** Require an admin session. Operator-only paths use this. */
 export async function requireAdmin() {
   const session = await withAuth({ ensureSignedIn: true });
-  const email = session.user.email?.toLowerCase();
-  if (!email || !ADMIN_EMAIL_ALLOWLIST.includes(email)) {
+  if (!isAdminEmail(session.user.email)) {
     redirect("/");
   }
   return session;

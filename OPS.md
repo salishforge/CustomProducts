@@ -44,6 +44,7 @@ Migration SQL is hand-reviewed before commit. `drizzle-kit` auto-loads
 | `ADMIN_EMAIL_ALLOWLIST` (csv) | `/admin` gate | Authed user → redirected to `/` |
 | `STRIPE_SECRET_KEY` | Checkout button | Action throws on click |
 | `STRIPE_WEBHOOK_SECRET` | Webhook signature verify | Webhook returns 400; orders don't land |
+| `STRIPE_TAX_ENABLED` | Sales tax on client store orders | Anything but `true` collects no tax; admin shows a warning on live stores |
 | `REPLICATE_API_TOKEN` | Customizer AI generate | Action throws on click |
 | `REPLICATE_WEBHOOK_SECRET` | Generation completion | Webhook returns 400; generations stall |
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` | All asset storage | `lib/r2` throws on first call naming the missing var |
@@ -197,6 +198,38 @@ LLM-chat Console: lands when `ANTHROPIC_API_KEY` is wired. The tool
 surface is the same Server Actions the manual form calls today
 (`proposeAndApplyRevisionAction`, `rollbackToRevisionAction`).
 
+## Client stores
+
+Design: `docs/plans/client-merch-portals.md`. Run them from `/admin/stores`.
+
+**Open a store.** Create it as a draft, add products, check it at `/s/<slug>`
+(drafts are visible to the operator only), then set it live. Link-only stores
+are `noindex`; listed ones appear in `/shops` and the sitemap.
+
+**Pricing.** Retail is the client's. Producer payout + platform fee is what they
+pay you per unit. A price that leaves the client a loss on a one-unit order is
+refused. The card fee is estimated at 2.9% + 30¢ of retail.
+
+**Print files.** Attach a saved customizer design to the product. It is copied,
+so later edits to the design don't change what's on sale until you attach again.
+
+**Stock and editions.** Going to Stripe holds the units for 41 minutes. The
+Stripe webhook endpoint must send `checkout.session.expired` as well as
+`checkout.session.completed`, or abandoned holds wait out the full time. An
+order marked OVERSOLD in its notes was paid after its hold had been resold:
+make another or refund it.
+
+**Paying clients.** The store page shows what you owe. Send the money, then
+record it there as a payout. Refunds in Stripe don't touch the ledger yet:
+record an adjustment.
+
+**Tests.** The database tests are skipped unless `TEST_DATABASE_URL` points at a
+disposable, migrated Postgres:
+
+```bash
+DATABASE_URL=$TEST_DATABASE_URL pnpm db:migrate && pnpm test
+```
+
 ## Adding a new SKU
 
 1. `/admin/products/new` — fill in name, slug, category, decoration method,
@@ -217,4 +250,5 @@ surface is the same Server Actions the manual form calls today
 | Customer says "I never got my design back" | Replicate generation row stuck `queued`/`running` | Check `aiGenerations` row by id; if Replicate webhook never landed, mark the row `failed` manually and let the customer regenerate (cached on cache_key so retries are free if prompt unchanged) |
 | Admin can't log in | `ADMIN_EMAIL_ALLOWLIST` doesn't include their email | Update env, redeploy |
 | Public site shows wrong theme | `revalidateTag('theme')` cache miss | Touch `site_settings` (re-save active row) to nudge cache |
+| Stripe webhook returns 500 | Order creation failed; the event was released | Read the logged error. Stripe retries by itself, or resend it from the dashboard |
 | Stripe webhook returns 400 | Signature mismatch (wrong `STRIPE_WEBHOOK_SECRET`) | Check Stripe dashboard → webhook signing secret; update `.env` |

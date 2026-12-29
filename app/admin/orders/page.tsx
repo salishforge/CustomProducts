@@ -1,9 +1,9 @@
 import Link from "next/link";
-import { desc } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 
 import { requireAdmin } from "@/lib/auth";
 import { db } from "@/lib/db/client";
-import { orders } from "@/drizzle/schema";
+import { orders, stores } from "@/drizzle/schema";
 import { formatPriceCents } from "@/lib/display/product";
 
 export const dynamic = "force-dynamic";
@@ -21,7 +21,11 @@ const STATUS_BADGE: Record<string, string> = {
 export default async function AdminOrdersList() {
   await requireAdmin();
 
-  const rows = await db.select().from(orders).orderBy(desc(orders.placedAt));
+  const rows = await db
+    .select({ order: orders, storeName: stores.name })
+    .from(orders)
+    .leftJoin(stores, eq(stores.id, orders.storeId))
+    .orderBy(desc(orders.placedAt));
 
   return (
     <div className="max-w-6xl">
@@ -58,7 +62,7 @@ export default async function AdminOrdersList() {
             </tr>
           </thead>
           <tbody>
-            {rows.map((o) => (
+            {rows.map(({ order: o, storeName }) => (
               <tr
                 key={o.id}
                 className="border-b border-[color:var(--color-paper-200)] hover:bg-[color:var(--color-paper-100)] transition-colors"
@@ -70,6 +74,9 @@ export default async function AdminOrdersList() {
                   >
                     {o.orderNumber}
                   </Link>
+                  {storeName ? (
+                    <div className="text-xs text-[color:var(--color-ink-600)]">{storeName}</div>
+                  ) : null}
                 </td>
                 <td className="py-4 font-mono text-xs text-[color:var(--color-ink-600)] nums-tabular">
                   {o.placedAt ? new Date(o.placedAt).toLocaleString() : "—"}

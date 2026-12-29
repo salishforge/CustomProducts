@@ -10,32 +10,36 @@
  */
 
 import type { Order, OrderItem } from "@/drizzle/schema";
-
-function fmt(cents: number): string {
-  return new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-    maximumFractionDigits: 0,
-  }).format(cents / 100);
-}
+import { formatPriceCents as fmt } from "@/lib/display/product";
 
 export function renderOrderConfirmationHtml(input: {
   order: Order;
   items: OrderItem[];
   customerName: string | null;
   appUrl: string;
+  /** Set when the order came from a client store: the buyer knows that name,
+   *  not ours. */
+  storeName: string | null;
 }): string {
-  const { order, items, customerName, appUrl } = input;
+  const { order, items, customerName, appUrl, storeName } = input;
 
   const itemRows = items
     .map((it) => {
-      const snap = it.productSnapshot as { name?: string; variantName?: string };
+      const snap = it.productSnapshot as {
+        name?: string;
+        variantName?: string;
+        serials?: number[];
+        editionSize?: number;
+      };
+      const serials = snap.serials?.length
+        ? ` · No. ${snap.serials.join(", ")} of ${snap.editionSize}`
+        : "";
       return `
         <tr>
           <td style="padding:14px 0;border-bottom:1px solid #eee;font-family:Georgia,serif;font-size:18px;color:#1a1410;">
             ${escape(snap.name ?? "Product")}
             <div style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#666;margin-top:4px;text-transform:uppercase;letter-spacing:0.18em;">
-              ${escape(snap.variantName ?? "")} · ×${it.quantity}
+              ${escape(snap.variantName ?? "")} · ×${it.quantity}${serials}
             </div>
           </td>
           <td style="padding:14px 0;border-bottom:1px solid #eee;text-align:right;font-family:Georgia,serif;font-size:18px;font-variant-numeric:tabular-nums;color:#1a1410;">
@@ -49,7 +53,7 @@ export function renderOrderConfirmationHtml(input: {
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Order ${escape(order.orderNumber)} · Salishforge</title>
+<title>Order ${escape(order.orderNumber)} · ${escape(storeName ?? "Salishforge")}</title>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,380..600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 </head>
 <body style="margin:0;padding:0;background:#fbf6ef;color:#1a1410;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
@@ -58,7 +62,7 @@ export function renderOrderConfirmationHtml(input: {
       <table cellpadding="0" cellspacing="0" border="0" width="560" style="background:#fff;padding:48px 40px;border:1px solid #eee;">
         <tr><td>
           <div style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#666;text-transform:uppercase;letter-spacing:0.22em;">
-            Order confirmed · ${escape(order.orderNumber)}
+            ${storeName ? `${escape(storeName)} · ` : ""}Order confirmed · ${escape(order.orderNumber)}
           </div>
           <h1 style="margin:18px 0 0;font-family:'Fraunces',Georgia,serif;font-weight:380;font-size:48px;line-height:1.05;letter-spacing:-0.02em;color:#1a1410;">
             On the bench.
@@ -108,7 +112,7 @@ export function renderOrderConfirmationHtml(input: {
           </p>
 
           <p style="margin:48px 0 0;font-family:'JetBrains Mono',monospace;font-size:10px;text-transform:uppercase;letter-spacing:0.22em;color:#888;text-align:center;">
-            Salishforge · Made in the Pacific Northwest
+            ${storeName ? "Made and shipped by Salishforge" : "Salishforge · Made in the Pacific Northwest"}
           </p>
         </td></tr>
       </table>

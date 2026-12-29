@@ -144,7 +144,17 @@ Side states: `declined`, `claim_expired → back to board`, `disputed`, `remake`
    - disputes and remakes
 4. **Growth:** self-serve store-owner signup, custom domains, more generators and processes.
 
+## Build status
+
+**Built (Phase 1, first slice), 2026-12-29:** operator-managed stores at `/s/<slug>`, `/shops`, per-store carts, checkout with stock holds, numbered editions, orders in the existing production queue, the double-entry ledger, and manually recorded payouts. How to run it: `OPS.md`, "Client stores".
+
+**Still to do in Phase 1:** store-owner sign-in and `/studio`, job packages from the generators, jobs with buyer tracking, Stripe Connect payouts, and automatic refund handling.
+
+**Assumptions made while building, easy to change:** one flat shipping rate per order, kept by Salish Forge; US addresses only; the store bears the whole card fee on retail by default (adjustable per store); an edition counts units sold through its store only.
+
 ## Open questions
+
+- On a refund, does the store owner always lose their credit, or only when the refund isn't caused by a production defect?
 
 - Payout formula inputs per template, and who maintains them
 - Platform fee structure: a percentage of retail, a fixed amount per item, or both

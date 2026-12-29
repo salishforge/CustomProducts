@@ -3,7 +3,7 @@ import { eq, sql } from "drizzle-orm";
 
 import { requireAdmin } from "@/lib/auth";
 import { db } from "@/lib/db/client";
-import { customers, orderItems, orders } from "@/drizzle/schema";
+import { customers, orderItems, orders, stores } from "@/drizzle/schema";
 import { advanceOrderItemStageAction } from "../orders/[id]/_actions";
 
 export const dynamic = "force-dynamic";
@@ -39,10 +39,12 @@ export default async function ProductionBoard() {
       item: orderItems,
       order: orders,
       customerEmail: customers.email,
+      storeName: stores.name,
     })
     .from(orderItems)
     .innerJoin(orders, eq(orders.id, orderItems.orderId))
     .innerJoin(customers, eq(customers.id, orders.customerId))
+    .leftJoin(stores, eq(stores.id, orders.storeId))
     .orderBy(sql`${orders.placedAt} desc nulls last`);
 
   const grouped = new Map<string, typeof rows>();
@@ -111,6 +113,9 @@ export default async function ProductionBoard() {
                     >
                       {snap.name ?? "Item"}
                     </p>
+                    {r.storeName ? (
+                      <p className="text-xs text-[color:var(--color-ink-600)]">{r.storeName}</p>
+                    ) : null}
                     <p className="font-mono text-[0.6rem] text-[color:var(--color-ink-600)]">
                       {snap.variantName ?? ""} · ×{r.item.quantity}
                     </p>

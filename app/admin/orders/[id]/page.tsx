@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 
 import { requireAdmin } from "@/lib/auth";
 import { db } from "@/lib/db/client";
-import { customers } from "@/drizzle/schema";
+import { customers, stores } from "@/drizzle/schema";
 import { getOrderWithItems } from "@/lib/queries/orders";
 import { formatPriceCents } from "@/lib/display/product";
 import { PrimaryButton, SecondaryButton } from "@/components/admin/Field";
@@ -53,6 +53,10 @@ export default async function AdminOrderDetail({
     .where(eq(customers.id, order.customerId))
     .limit(1);
 
+  const [store] = order.storeId
+    ? await db.select().from(stores).where(eq(stores.id, order.storeId)).limit(1)
+    : [];
+
   return (
     <div className="max-w-5xl">
       <header className="mb-8">
@@ -88,6 +92,19 @@ export default async function AdminOrderDetail({
         <p className="mt-2 font-mono text-xs text-[color:var(--color-ink-600)] nums-tabular">
           {order.placedAt ? new Date(order.placedAt).toLocaleString() : "—"} · {customer?.email}
         </p>
+        {store ? (
+          <p className="mt-2 text-sm">
+            Sold through{" "}
+            <Link href={`/admin/stores/${store.id}` as never} className="underline underline-offset-4">
+              {store.name}
+            </Link>
+          </p>
+        ) : null}
+        {order.internalNotes ? (
+          <p className="mt-4 p-4 border border-[color:var(--color-ember-700)] text-sm">
+            {order.internalNotes}
+          </p>
+        ) : null}
       </header>
 
       <section className="mb-12">
@@ -96,7 +113,13 @@ export default async function AdminOrderDetail({
         </h2>
         <ul>
           {items.map((it) => {
-            const snap = it.productSnapshot as { name?: string; variantName?: string; sku?: string };
+            const snap = it.productSnapshot as {
+              name?: string;
+              variantName?: string;
+              sku?: string;
+              serials?: number[];
+              editionSize?: number;
+            };
             const nextStage = STAGE_NEXT[it.productionStatus];
             const itemStages = stages
               .filter((s) => s.orderItemId === it.id)
@@ -116,6 +139,19 @@ export default async function AdminOrderDetail({
                   <p className="mt-1 font-mono text-xs text-[color:var(--color-ink-600)]">
                     {snap.sku ?? ""} · {snap.variantName ?? ""} · ×{it.quantity}
                   </p>
+                  {snap.serials?.length ? (
+                    <p className="mt-1 text-sm nums-tabular">
+                      No. {snap.serials.join(", ")} of {snap.editionSize}
+                    </p>
+                  ) : null}
+                  {it.storeCreditCents !== null ? (
+                    <p className="mt-1 text-sm text-[color:var(--color-ink-600)] nums-tabular">
+                      Production {formatPriceCents(it.producerPayoutCents ?? 0)}, platform{" "}
+                      {formatPriceCents(it.platformFeeCents ?? 0)}, card fee{" "}
+                      {formatPriceCents(it.processingFeeCents ?? 0)}, client{" "}
+                      {formatPriceCents(it.storeCreditCents)}
+                    </p>
+                  ) : null}
                   <p className="mt-2 font-mono text-[0.6rem] uppercase tracking-[0.22em] text-[color:var(--color-ember-700)]">
                     {it.customizationSnapshot ? "custom design" : "as shown"}
                   </p>

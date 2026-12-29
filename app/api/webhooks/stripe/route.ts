@@ -21,6 +21,8 @@ import { newId } from "@/lib/db/id";
 import { webhookEvents } from "@/drizzle/schema";
 import { stripeClient } from "@/lib/stripe/client";
 import { createOrderFromCheckoutSession } from "@/lib/orders/from-checkout";
+import { createOrderFromStoreCheckout } from "@/lib/orders/from-store-checkout";
+import { expireStoreCheckout } from "@/lib/stores/checkout";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -74,7 +76,17 @@ export async function POST(request: Request): Promise<Response> {
 async function handleEvent(event: Stripe.Event): Promise<void> {
   switch (event.type) {
     case "checkout.session.completed": {
-      await createOrderFromCheckoutSession(event.data.object);
+      const cs = event.data.object;
+      if (cs.metadata?.storeCheckoutId) {
+        await createOrderFromStoreCheckout(cs);
+      } else {
+        await createOrderFromCheckoutSession(cs);
+      }
+      break;
+    }
+    case "checkout.session.expired": {
+      const checkoutId = event.data.object.metadata?.storeCheckoutId;
+      if (checkoutId) await expireStoreCheckout(checkoutId);
       break;
     }
     default:
