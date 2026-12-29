@@ -38,11 +38,14 @@ export function displayDecoration(method: string): string {
   return DECORATION_LABELS[method] ?? method;
 }
 
+/** Whole dollars read "$42"; anything else shows its cents, so the price on the
+ *  page is always the price charged. */
 export function formatPriceCents(cents: number, currency = "USD"): string {
   return new Intl.NumberFormat("en-US", {
     style: "currency",
     currency,
-    maximumFractionDigits: 0,
+    minimumFractionDigits: cents % 100 === 0 ? 0 : 2,
+    maximumFractionDigits: 2,
   }).format(cents / 100);
 }
 
