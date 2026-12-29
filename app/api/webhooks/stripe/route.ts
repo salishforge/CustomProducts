@@ -22,6 +22,7 @@ import { webhookEvents } from "@/drizzle/schema";
 import { stripeClient } from "@/lib/stripe/client";
 import { createOrderFromCheckoutSession } from "@/lib/orders/from-checkout";
 import { createOrderFromStoreCheckout } from "@/lib/orders/from-store-checkout";
+import { recordRefund } from "@/lib/refunds/record";
 import { expireStoreCheckout } from "@/lib/stores/checkout";
 
 export const runtime = "nodejs";
@@ -89,6 +90,12 @@ async function handleEvent(event: Stripe.Event): Promise<void> {
       if (checkoutId) await expireStoreCheckout(checkoutId);
       break;
     }
+    // Not charge.refunded: that one doesn't say which refund it was.
+    case "refund.created":
+    case "refund.updated":
+    case "refund.failed":
+      await recordRefund(event.data.object);
+      break;
     default:
       // Unhandled events are intentionally a no-op — we acknowledge so Stripe
       // doesn't retry, but we don't pretend to process them.

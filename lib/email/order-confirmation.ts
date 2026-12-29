@@ -106,8 +106,8 @@ export function renderOrderConfirmationHtml(input: {
           </table>
 
           <p style="margin:48px 0 0;text-align:center;">
-            <a href="${escape(appUrl)}/account" style="display:inline-block;padding:14px 28px;background:#1a1410;color:#fbf6ef;text-decoration:none;font-family:'JetBrains Mono',monospace;font-size:11px;text-transform:uppercase;letter-spacing:0.22em;">
-              View order
+            <a href="${escape(orderUrl(appUrl, order))}" style="display:inline-block;padding:14px 28px;background:#1a1410;color:#fbf6ef;text-decoration:none;font-family:'JetBrains Mono',monospace;font-size:11px;text-transform:uppercase;letter-spacing:0.22em;">
+              Track your order
             </a>
           </p>
 
@@ -122,7 +122,11 @@ export function renderOrderConfirmationHtml(input: {
 </html>`;
 }
 
-function escape(s: string): string {
+export function orderUrl(appUrl: string, order: Pick<Order, "trackingToken">): string {
+  return `${appUrl}/order/${order.trackingToken}`;
+}
+
+export function escape(s: string): string {
   return s
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")

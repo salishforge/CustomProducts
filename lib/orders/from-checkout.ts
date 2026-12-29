@@ -23,10 +23,12 @@ import {
   productVariants,
   products,
 } from "@/drizzle/schema";
+import { createJob } from "@/lib/jobs/transitions";
 import {
   announceOrderPaid,
   ensureCustomer,
   findOrderIdByPaymentIntent,
+  newTrackingToken,
   nextOrderNumber,
   paymentIntentId,
   shippingAddressFrom,
@@ -77,6 +79,7 @@ export async function createOrderFromCheckoutSession(
   // stripe_payment_intent_id index makes a duplicate webhook delivery a no-op;
   // an order_number collision (TOCTOU on nextOrderNumber) throws, rolls the
   // whole order back, and Stripe's retry recomputes a fresh number.
+  const paidAt = new Date();
   const resolvedOrderId = await db.transaction(async (tx) => {
     const inserted = await tx
       .insert(orders)
@@ -84,6 +87,7 @@ export async function createOrderFromCheckoutSession(
         id: orderId,
         customerId,
         orderNumber,
+        trackingToken: newTrackingToken(),
         status: "paid",
         subtotalCents,
         taxCents,
@@ -93,8 +97,8 @@ export async function createOrderFromCheckoutSession(
         stripeCheckoutSessionId: cs.id,
         shippingAddress: shippingAddressFrom(cs),
         billingAddress: null,
-        placedAt: new Date(),
-        paidAt: new Date(),
+        placedAt: paidAt,
+        paidAt,
       })
       .onConflictDoNothing({ target: orders.stripePaymentIntentId })
       .returning({ id: orders.id });
@@ -106,8 +110,9 @@ export async function createOrderFromCheckoutSession(
     for (const line of lines) {
       const unitPriceCents = line.item.unitPriceCents;
       const lineTotalCents = unitPriceCents * line.item.quantity;
+      const orderItemId = newId();
       await tx.insert(orderItems).values({
-        id: newId(),
+        id: orderItemId,
         orderId: oid,
         productVariantId: line.variant.id,
         quantity: line.item.quantity,
@@ -125,7 +130,12 @@ export async function createOrderFromCheckoutSession(
           weightGrams: line.variant.weightGrams,
         },
         customizationSnapshot: line.draft?.designState ?? null,
-        productionStatus: "pending",
+      });
+      await createJob(tx, {
+        orderItemId,
+        payoutCents: null,
+        paidAt,
+        leadTimeDays: line.product.leadTimeDays,
       });
 
       if (line.draft) {

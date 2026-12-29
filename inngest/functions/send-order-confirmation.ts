@@ -18,6 +18,7 @@ import {
 } from "@/drizzle/schema";
 import { inngest } from "@/inngest/client";
 import { renderOrderConfirmationHtml } from "@/lib/email/order-confirmation";
+import { emailConfigured, sendEmail } from "@/lib/email/send";
 
 export const sendOrderConfirmation = inngest.createFunction(
   {
@@ -66,8 +67,7 @@ export const sendOrderConfirmation = inngest.createFunction(
         })
       : null;
 
-    const apiKey = process.env.RESEND_API_KEY;
-    if (!apiKey) {
+    if (!emailConfigured()) {
       logger.warn({ orderId }, "RESEND_API_KEY not set; skipping email send");
       return { ok: false, reason: "resend_not_configured" };
     }
@@ -83,26 +83,13 @@ export const sendOrderConfirmation = inngest.createFunction(
       storeName,
     });
 
-    const from = process.env.RESEND_FROM_EMAIL ?? "orders@salishforge.com";
-    await step.run("send-email", async () => {
-      const res = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          from,
-          to: customer.email,
-          subject: `Order ${order.orderNumber} · ${storeName ?? "Salishforge"}`,
-          html,
-        }),
-      });
-      if (!res.ok) {
-        const text = await res.text();
-        throw new Error(`Resend send failed (${res.status}): ${text}`);
-      }
-    });
+    await step.run("send-email", () =>
+      sendEmail({
+        to: customer.email,
+        subject: `Order ${order.orderNumber} · ${storeName ?? "Salishforge"}`,
+        html,
+      }),
+    );
 
     return { ok: true };
   },

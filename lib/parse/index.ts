@@ -227,6 +227,12 @@ export const orderPaidEventSchema = z.object({
   orderId: z.string(),
 });
 
+export const orderShippedEventSchema = z.object({
+  orderId: z.string(),
+  /** The jobs in this package. */
+  jobIds: z.array(z.string()).min(1),
+});
+
 export const printFilesNeededEventSchema = z.object({
   orderId: z.string(),
   orderItemId: z.string(),

@@ -13,6 +13,7 @@ import { EventSchemas, Inngest } from "inngest";
 import type {
   aiGenerationRequestedEventSchema,
   orderPaidEventSchema,
+  orderShippedEventSchema,
   printFilesNeededEventSchema,
 } from "@/lib/parse";
 import type { z } from "zod";
@@ -34,6 +35,9 @@ type Events = {
   };
   "order.paid": {
     data: z.infer<typeof orderPaidEventSchema>;
+  };
+  "order.shipped": {
+    data: z.infer<typeof orderShippedEventSchema>;
   };
   "order.print_files_needed": {
     data: z.infer<typeof printFilesNeededEventSchema>;

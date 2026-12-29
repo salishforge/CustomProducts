@@ -7,14 +7,10 @@
 
 import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import type Stripe from "stripe";
 import { eq, inArray } from "drizzle-orm";
 
-const url = process.env.TEST_DATABASE_URL;
-if (url) process.env.DATABASE_URL = url;
-
+import { closeDatabase, makeCart, makeStore, needsDatabase, open, paid } from "./helpers/store-fixtures";
 import { db } from "../lib/db/client";
-import { newId } from "../lib/db/id";
 import {
   cartItems,
   carts,
@@ -22,94 +18,19 @@ import {
   ledgerEntries,
   orderItems,
   orders,
-  productVariants,
-  products,
   storeCheckouts,
   storeProducts,
   stores,
-  type StoreProduct,
 } from "../drizzle/schema";
 import { storeBalanceCents } from "../lib/ledger/post";
 import { recordStoreOrder } from "../lib/orders/from-store-checkout";
 import { expireStoreCheckout, openStoreCheckout } from "../lib/stores/checkout";
 
-async function makeStore(product: Partial<StoreProduct> = {}) {
-  const [storeId, productId, variantId, storeProductId] = [newId(), newId(), newId(), newId()];
-  await db.insert(products).values({
-    id: productId,
-    slug: productId,
-    name: "Blank tumbler",
-    category: "drinkware",
-    basePriceCents: 3000,
-    decorationMethod: "uv_print",
-  });
-  await db.insert(productVariants).values({ id: variantId, productId, sku: variantId, name: "20 oz" });
-  await db.insert(stores).values({
-    id: storeId,
-    organizationId: newId(),
-    slug: storeId,
-    name: "Test store",
-    status: "live",
-    contactEmail: "client@example.com",
-    flatShippingCents: 595,
-  });
-  await db.insert(storeProducts).values({
-    id: storeProductId,
-    storeId,
-    productVariantId: variantId,
-    slug: "coldfire",
-    name: "Coldfire",
-    retailPriceCents: 3500,
-    producerPayoutCents: 1500,
-    platformFeeCents: 300,
-    status: "active",
-    ...product,
-  });
-  return { storeId, storeProductId, variantId };
-}
-
-type Made = Awaited<ReturnType<typeof makeStore>>;
-
-async function makeCart(s: Made, quantity: number, unitPriceCents = 3500) {
-  const cartId = newId();
-  await db.insert(carts).values({ id: cartId, sessionToken: newId(), storeId: s.storeId });
-  await db.insert(cartItems).values({
-    id: newId(),
-    cartId,
-    productVariantId: s.variantId,
-    storeProductId: s.storeProductId,
-    quantity,
-    unitPriceCents,
-  });
-  return cartId;
-}
-
-async function open(cartId: string): Promise<string> {
-  const r = await openStoreCheckout(cartId);
-  assert.ok(r.ok, `checkout refused: ${r.ok ? "" : r.problem}`);
-  return r.checkoutId;
-}
-
-function paid(checkoutId: string, retail: number, over: Partial<Stripe.Checkout.Session> = {}) {
-  return {
-    id: `cs_${checkoutId}`,
-    metadata: { storeCheckoutId: checkoutId },
-    payment_status: "paid",
-    payment_intent: `pi_${checkoutId}`,
-    customer_details: { email: `${checkoutId}@example.com`, name: "Buyer" },
-    amount_total: retail + 595 + 300,
-    total_details: { amount_tax: 300, amount_shipping: 595 },
-    ...over,
-  } as unknown as Stripe.Checkout.Session;
-}
-
 const productRow = async (id: string) =>
   (await db.select().from(storeProducts).where(eq(storeProducts.id, id)))[0]!;
 
-describe("store orders", { skip: url ? false : "TEST_DATABASE_URL not set" }, () => {
-  after(async () => {
-    await globalThis.__sf_pg__?.end();
-  });
+describe("store orders", needsDatabase, () => {
+  after(closeDatabase);
 
   it("records the order, its serials and a balanced ledger", async () => {
     const s = await makeStore({ fulfillmentMode: "limited_edition", editionSize: 100, unitsSold: 4 });

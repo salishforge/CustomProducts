@@ -76,16 +76,43 @@ Migration SQL is hand-reviewed before commit. `drizzle-kit` auto-loads
 5. **Inngest `generatePrintFiles`** consumes each `order.print_files_needed`
    → resolves the design state, builds SVG/PDF/etc. by family, stores under
    `print/{orderId}/{itemId}/{filename}` in R2, updates
-   `order_items.print_ready_files` + `productionStatus='files_ready'`.
+   `order_items.print_ready_files`. The job's state doesn't change.
 
-## Production board
+## Making and shipping
 
-`/admin/production` — kanban view across the seven stages
-(`pending → files_ready → in_queue → in_production → qc → packed →
-shipped`). Click the per-card stage button to advance one stage. Every
-advance writes an append-only `production_stages` row keyed by the
-operator email; the customer-facing order detail page reads from the
-same table.
+Every order item has one job. `/admin/production` shows them by state, soonest
+due first: queue, in production, ready to ship, shipped. The order's own status
+follows its slowest job, so there is nothing to set by hand.
+
+1. **Start making** from the board or the order.
+2. **Finish** by adding a photo on the order page. The buyer sees it, so its
+   location data is stripped and it is shrunk on upload.
+3. **Ship** with a carrier and tracking number. This covers everything on the
+   order that is ready, and emails the buyer. Ship the rest later the same way.
+4. **Mark delivered** when it arrives. Nothing checks the carrier yet.
+
+A mis-click can be undone until the package ships.
+
+Buyers follow along at `/order/<token>`, linked from both emails. They don't
+need an account: the link is the credential, so treat it like one.
+
+## Refunds
+
+Use **Refund this order** on the order page and say why:
+
+| Why | Client store's share | Everything else |
+|---|---|---|
+| Buyer's request | Given back, in proportion | Salishforge |
+| Our defect | Kept | Salishforge |
+| Made in the Stripe dashboard | Given back, in proportion | Salishforge |
+
+Refunding the whole order also cancels whatever hasn't shipped and puts
+unshipped stock back on sale. Edition numbers are retired, not resold. If the
+client was already paid, their balance goes negative and comes off the next
+payout. An order marked REFUND FAILED needs paying back another way.
+
+The Stripe webhook endpoint must send `refund.created`, `refund.updated` and
+`refund.failed`, or dashboard refunds never reach the order.
 
 ## R2 bucket setup
 
@@ -220,8 +247,7 @@ order marked OVERSOLD in its notes was paid after its hold had been resold:
 make another or refund it.
 
 **Paying clients.** The store page shows what you owe. Send the money, then
-record it there as a payout. Refunds in Stripe don't touch the ledger yet:
-record an adjustment.
+record it there as a payout. Refunds come off by themselves.
 
 **Tests.** The database tests are skipped unless `TEST_DATABASE_URL` points at a
 disposable, migrated Postgres:
@@ -246,6 +272,7 @@ DATABASE_URL=$TEST_DATABASE_URL pnpm db:migrate && pnpm test
 | Symptom | Cause | Recovery |
 |---|---|---|
 | Order paid, no email | `RESEND_API_KEY` unset at time of webhook | Configure key, replay `order.paid` from Inngest dashboard |
+| Order shipped, no email | `RESEND_API_KEY` unset, or Inngest was unreachable | Replay `order.shipped` from the Inngest dashboard; if it isn't there, send the tracking link yourself |
 | Order paid, no print files | Inngest function errored | Inspect Inngest logs, fix root cause, replay `order.print_files_needed` per item |
 | Customer says "I never got my design back" | Replicate generation row stuck `queued`/`running` | Check `aiGenerations` row by id; if Replicate webhook never landed, mark the row `failed` manually and let the customer regenerate (cached on cache_key so retries are free if prompt unchanged) |
 | Admin can't log in | `ADMIN_EMAIL_ALLOWLIST` doesn't include their email | Update env, redeploy |

@@ -4,37 +4,69 @@ import { notFound } from "next/navigation";
 
 import { requireAdmin } from "@/lib/auth";
 import { db } from "@/lib/db/client";
-import { customers, stores } from "@/drizzle/schema";
-import { getOrderWithItems } from "@/lib/queries/orders";
+import { customers } from "@/drizzle/schema";
+import { JOB_STATE_LABELS, CARRIERS } from "@/lib/jobs/states";
+import type { shippingAddressFrom } from "@/lib/orders/shared";
+import { getOrderDetail } from "@/lib/queries/orders";
 import { formatPriceCents } from "@/lib/display/product";
-import { PrimaryButton, SecondaryButton } from "@/components/admin/Field";
+import { ActionForm } from "@/components/admin/ActionForm";
+import {
+  Field,
+  NumberInput,
+  SecondaryButton,
+  SelectInput,
+  TextInput,
+} from "@/components/admin/Field";
+import { FinishJob } from "@/components/admin/FinishJob";
 
 import {
-  advanceOrderItemStageAction,
-  setOrderStatusAction,
+  markDeliveredAction,
+  refundOrderAction,
+  shipOrderAction,
+  stepJobAction,
 } from "./_actions";
 
 export const dynamic = "force-dynamic";
 
-const STAGE_NEXT: Record<string, string | null> = {
-  pending: "files_ready",
-  files_ready: "in_queue",
-  in_queue: "in_production",
-  in_production: "qc",
-  qc: "packed",
-  packed: "shipped",
-  shipped: null,
+const REFUND_CAUSES = {
+  request: "Buyer's request",
+  defect: "Our defect",
+  unspecified: "Refunded in Stripe",
 };
 
-const ORDER_STATUSES = [
-  "pending_payment",
-  "paid",
-  "in_production",
-  "shipped",
-  "delivered",
-  "cancelled",
-  "refunded",
-];
+type ShippingAddress = NonNullable<ReturnType<typeof shippingAddressFrom>>;
+
+function addressLines(a: ShippingAddress): string {
+  return [
+    a.name,
+    a.line1,
+    a.line2,
+    `${a.city ?? ""}, ${a.region ?? ""} ${a.postalCode ?? ""}`,
+    a.country,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+function StepButton({
+  jobId,
+  to,
+  children,
+}: {
+  jobId: string;
+  to: "claimed" | "in_production";
+  children: React.ReactNode;
+}) {
+  return (
+    <form action={stepJobAction}>
+      <input type="hidden" name="jobId" value={jobId} />
+      <input type="hidden" name="to" value={to} />
+      <SecondaryButton type="submit" className="!py-1.5 !text-[0.6rem]">
+        {children}
+      </SecondaryButton>
+    </form>
+  );
+}
 
 export default async function AdminOrderDetail({
   params,
@@ -43,19 +75,18 @@ export default async function AdminOrderDetail({
 }) {
   await requireAdmin();
   const { id } = await params;
-  const result = await getOrderWithItems(id);
-  if (!result) notFound();
-  const { order, items, stages } = result;
+  const detail = await getOrderDetail(id);
+  if (!detail) notFound();
+  const { order, store, lines, refunds, refundedCents } = detail;
+  const readyToShip = lines.filter((l) => l.job.state === "qc_submitted").length;
+  const inTransit = lines.some((l) => l.job.state === "shipped");
+  const refundable = order.totalCents - refundedCents;
 
   const [customer] = await db
     .select()
     .from(customers)
     .where(eq(customers.id, order.customerId))
     .limit(1);
-
-  const [store] = order.storeId
-    ? await db.select().from(stores).where(eq(stores.id, order.storeId)).limit(1)
-    : [];
 
   return (
     <div className="max-w-5xl">
@@ -73,24 +104,15 @@ export default async function AdminOrderDetail({
           >
             {order.orderNumber}
           </h1>
-          <form action={setOrderStatusAction} className="flex items-center gap-2">
-            <input type="hidden" name="id" value={order.id} />
-            <select
-              name="status"
-              defaultValue={order.status}
-              className="px-3 py-2 text-sm bg-[color:var(--color-paper-50)] border border-[color:var(--color-paper-300)] focus:outline-none focus:border-[color:var(--color-ink-800)]"
-            >
-              {ORDER_STATUSES.map((s) => (
-                <option key={s} value={s}>
-                  {s.replace("_", " ")}
-                </option>
-              ))}
-            </select>
-            <PrimaryButton type="submit">Save</PrimaryButton>
-          </form>
+          <span className="text-lg">{order.status.replace("_", " ")}</span>
         </div>
         <p className="mt-2 font-mono text-xs text-[color:var(--color-ink-600)] nums-tabular">
           {order.placedAt ? new Date(order.placedAt).toLocaleString() : "—"} · {customer?.email}
+        </p>
+        <p className="mt-2 text-sm">
+          <Link href={`/order/${order.trackingToken}` as never} className="underline underline-offset-4">
+            What the buyer sees
+          </Link>
         </p>
         {store ? (
           <p className="mt-2 text-sm">
@@ -112,7 +134,7 @@ export default async function AdminOrderDetail({
           Line items
         </h2>
         <ul>
-          {items.map((it) => {
+          {lines.map(({ item: it, job, events }) => {
             const snap = it.productSnapshot as {
               name?: string;
               variantName?: string;
@@ -120,10 +142,6 @@ export default async function AdminOrderDetail({
               serials?: number[];
               editionSize?: number;
             };
-            const nextStage = STAGE_NEXT[it.productionStatus];
-            const itemStages = stages
-              .filter((s) => s.orderItemId === it.id)
-              .map((s) => s.stage);
             return (
               <li
                 key={it.id}
@@ -160,14 +178,24 @@ export default async function AdminOrderDetail({
                   <p className="font-mono text-[0.65rem] uppercase tracking-[0.22em] text-[color:var(--color-ink-600)] mb-2">
                     Production
                   </p>
-                  <p className="font-mono text-sm">
-                    {it.productionStatus.replace("_", " ")}
-                  </p>
-                  {itemStages.length > 0 ? (
-                    <p className="mt-1 font-mono text-[0.6rem] text-[color:var(--color-ink-400)]">
-                      history: {itemStages.join(" → ")}
+                  <p className="text-sm">{JOB_STATE_LABELS[job.state]}</p>
+                  {job.dueAt && ["claimed", "in_production", "qc_submitted"].includes(job.state) ? (
+                    <p className="mt-1 text-sm text-[color:var(--color-ink-600)]">
+                      Due {job.dueAt.toLocaleDateString()}
                     </p>
                   ) : null}
+                  {job.trackingNumber ? (
+                    <p className="mt-1 font-mono text-xs">
+                      {job.trackingCarrier} {job.trackingNumber}
+                    </p>
+                  ) : null}
+                  <ul className="mt-2 text-xs text-[color:var(--color-ink-600)]">
+                    {events.map((e) => (
+                      <li key={e.id}>
+                        {JOB_STATE_LABELS[e.state]}, {e.createdAt.toLocaleString()}, {e.actor}
+                      </li>
+                    ))}
+                  </ul>
                   {Array.isArray(it.printReadyFiles) && (it.printReadyFiles as unknown[]).length > 0 ? (
                     <div className="mt-3">
                       <p className="font-mono text-[0.6rem] uppercase tracking-[0.22em] text-[color:var(--color-ink-600)] mb-1">
@@ -193,22 +221,61 @@ export default async function AdminOrderDetail({
                     style={{ fontVariationSettings: '"opsz" 22, "wght" 440' }}>
                     {formatPriceCents(it.lineTotalCents)}
                   </p>
-                  {nextStage ? (
-                    <form action={advanceOrderItemStageAction} className="mt-3">
-                      <input type="hidden" name="orderItemId" value={it.id} />
-                      <input type="hidden" name="orderId" value={order.id} />
-                      <input type="hidden" name="targetStage" value={nextStage} />
-                      <SecondaryButton type="submit" className="!py-1.5 !text-[0.6rem]">
-                        → {nextStage.replace("_", " ")}
-                      </SecondaryButton>
-                    </form>
-                  ) : null}
+                  <div className="mt-3 flex flex-col items-end gap-2">
+                    {job.state === "claimed" ? (
+                      <StepButton jobId={job.id} to="in_production">
+                        Start making
+                      </StepButton>
+                    ) : null}
+                    {job.state === "in_production" ? (
+                      <>
+                        <FinishJob jobId={job.id} />
+                        <StepButton jobId={job.id} to="claimed">
+                          Back to queue
+                        </StepButton>
+                      </>
+                    ) : null}
+                    {job.state === "qc_submitted" ? (
+                      <StepButton jobId={job.id} to="in_production">
+                        Back to production
+                      </StepButton>
+                    ) : null}
+                  </div>
                 </div>
               </li>
             );
           })}
         </ul>
       </section>
+
+      {readyToShip > 0 ? (
+        <section className="mb-12 p-6 border border-[color:var(--color-ink-800)]">
+          <h2 className="mb-4 font-display text-xl">
+            Ship {readyToShip} of {lines.length} {lines.length === 1 ? "item" : "items"}
+          </h2>
+          <ActionForm action={shipOrderAction} submitLabel="Mark shipped and email buyer">
+            <input type="hidden" name="orderId" value={order.id} />
+            <div className="grid grid-cols-2 gap-4">
+              <Field label="Carrier" htmlFor="carrier">
+                <SelectInput id="carrier" name="carrier">
+                  {CARRIERS.map((c) => (
+                    <option key={c}>{c}</option>
+                  ))}
+                </SelectInput>
+              </Field>
+              <Field label="Tracking number" htmlFor="trackingNumber" required>
+                <TextInput id="trackingNumber" name="trackingNumber" required />
+              </Field>
+            </div>
+          </ActionForm>
+        </section>
+      ) : null}
+      {inTransit ? (
+        <form action={markDeliveredAction} className="mb-12">
+          <input type="hidden" name="orderId" value={order.id} />
+          <SecondaryButton type="submit">Mark delivered</SecondaryButton>
+        </form>
+      ) : null}
 
       <section className="grid grid-cols-2 gap-10">
         <div>
@@ -218,9 +285,9 @@ export default async function AdminOrderDetail({
           <p className="font-mono text-sm">{customer?.displayName ?? customer?.email}</p>
           <p className="font-mono text-xs text-[color:var(--color-ink-600)] mt-1">{customer?.email}</p>
           {order.shippingAddress ? (
-            <pre className="mt-3 font-mono text-xs whitespace-pre-wrap text-[color:var(--color-ink-800)]">
-              {JSON.stringify(order.shippingAddress, null, 2)}
-            </pre>
+            <address className="mt-3 not-italic text-sm whitespace-pre-line">
+              {addressLines(order.shippingAddress as ShippingAddress)}
+            </address>
           ) : null}
         </div>
         <div>
@@ -235,9 +302,59 @@ export default async function AdminOrderDetail({
               style={{ fontVariationSettings: '"opsz" 22, "wght" 440' }}>
               <dt>Total</dt><dd>{formatPriceCents(order.totalCents)}</dd>
             </div>
+            {refunds.map((r) => (
+              <div key={r.id} className="flex justify-between">
+                <dt>
+                  {r.failed ? "Refund failed" : "Refunded"}, {REFUND_CAUSES[r.cause].toLowerCase()}
+                </dt>
+                <dd>{formatPriceCents(-r.amountCents)}</dd>
+              </div>
+            ))}
           </dl>
         </div>
       </section>
+
+      {refundable > 0 && order.stripePaymentIntentId ? (
+        <details className="mt-14 max-w-2xl">
+          <summary className="cursor-pointer text-sm underline underline-offset-4">Refund this order</summary>
+          <div className="mt-6">
+            <ActionForm
+              key={refunds.length}
+              action={refundOrderAction}
+              submitLabel="Refund the buyer"
+            >
+              <input type="hidden" name="orderId" value={order.id} />
+              <div className="grid grid-cols-2 gap-4">
+                <Field
+                  label="Amount (cents)"
+                  htmlFor="amountCents"
+                  hint={`${formatPriceCents(refundable)} left. Refunding all of it cancels anything not shipped`}
+                  required
+                >
+                  <NumberInput
+                    id="amountCents"
+                    name="amountCents"
+                    required
+                    min={1}
+                    max={refundable}
+                    defaultValue={refundable}
+                  />
+                </Field>
+                <Field
+                  label="Why"
+                  htmlFor="cause"
+                  hint={store ? `${store.name} keeps its share only when it's our defect` : undefined}
+                >
+                  <SelectInput id="cause" name="cause">
+                    <option value="request">{REFUND_CAUSES.request}</option>
+                    <option value="defect">{REFUND_CAUSES.defect}</option>
+                  </SelectInput>
+                </Field>
+              </div>
+            </ActionForm>
+          </div>
+        </details>
+      ) : null}
     </div>
   );
 }

@@ -131,16 +131,6 @@ export const orderStatusEnum = pgEnum("order_status", [
   "refunded",
 ]);
 
-export const productionStageEnum = pgEnum("production_stage", [
-  "pending",
-  "files_ready",
-  "in_queue",
-  "in_production",
-  "qc",
-  "packed",
-  "shipped",
-]);
-
 export const webhookProviderEnum = pgEnum("webhook_provider", [
   "stripe",
   "replicate",
@@ -493,8 +483,9 @@ export const orders = pgTable(
     paidAt: timestamp("paid_at", { withTimezone: true }),
     shippedAt: timestamp("shipped_at", { withTimezone: true }),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),
-    trackingNumber: text("tracking_number"),
-    trackingCarrier: text("tracking_carrier"),
+    /** Unguessable. Whoever holds the link can follow the order at
+     *  /order/[token] without signing in. */
+    trackingToken: text("tracking_token").notNull(),
     notesForCustomer: text("notes_for_customer"),
     internalNotes: text("internal_notes"),
     createdAt: createdAt(),
@@ -502,6 +493,7 @@ export const orders = pgTable(
   },
   (t) => [
     uniqueIndex("orders_number_uniq").on(t.orderNumber),
+    uniqueIndex("orders_tracking_token_uniq").on(t.trackingToken),
     uniqueIndex("orders_stripe_pi_uniq").on(t.stripePaymentIntentId),
     index("orders_customer_idx").on(t.customerId),
     index("orders_status_idx").on(t.status),
@@ -540,36 +532,70 @@ export const orderItems = pgTable(
     printReadyFiles: jsonb("print_ready_files")
       .notNull()
       .default(sql`'[]'::jsonb`),
-    productionStatus: productionStageEnum("production_status")
-      .notNull()
-      .default("pending"),
     createdAt: createdAt(),
   },
   (t) => [
     index("order_items_order_idx").on(t.orderId),
     index("order_items_variant_idx").on(t.productVariantId),
-    index("order_items_production_idx").on(t.productionStatus),
   ],
 );
 
 // -----------------------------------------------------------------------------
-// 14. production_stages — append-only audit log
+// 14. jobs + job_events — making and shipping one order item
+//
+// Every order item gets one job, whoever sold it. The producer is Salishforge
+// for now; other producers arrive with the job board. A job's state is what the
+// buyer's tracking page shows, and job_events is its append-only history.
+// lib/jobs/transitions.ts is the only writer of either.
 // -----------------------------------------------------------------------------
 
-export const productionStages = pgTable(
-  "production_stages",
+export const jobStateEnum = pgEnum("job_state", [
+  "claimed",
+  "in_production",
+  /** Finished and photographed; waiting to ship. */
+  "qc_submitted",
+  "shipped",
+  "delivered",
+  "cancelled",
+]);
+
+export const jobs = pgTable(
+  "jobs",
   {
     id: id(),
     orderItemId: fkRequired("order_item_id"),
-    stage: productionStageEnum("stage").notNull(),
-    enteredAt: timestamp("entered_at", { withTimezone: true })
-      .notNull()
-      .default(sql`now()`),
-    /** Admin user id or 'system'. */
-    actor: text("actor").notNull(),
-    note: text("note"),
+    producerOrganizationId: fkRequired("producer_organization_id"),
+    state: jobStateEnum("state").notNull().default("claimed"),
+    /** What the producer earns, frozen from the order item. Null on direct
+     *  sales, which have no split. */
+    payoutCents: integer("payout_cents"),
+    dueAt: timestamp("due_at", { withTimezone: true }),
+    trackingCarrier: text("tracking_carrier"),
+    trackingNumber: text("tracking_number"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
   },
-  (t) => [index("production_stages_item_idx").on(t.orderItemId)],
+  (t) => [
+    uniqueIndex("jobs_order_item_uniq").on(t.orderItemId),
+    index("jobs_producer_state_idx").on(t.producerOrganizationId, t.state),
+  ],
+);
+
+export const jobEvents = pgTable(
+  "job_events",
+  {
+    id: id(),
+    jobId: fkRequired("job_id"),
+    state: jobStateEnum("state").notNull(),
+    /** Operator email, or 'system'. */
+    actor: text("actor").notNull(),
+    /** Internal. Never shown to the buyer. */
+    note: text("note"),
+    /** Finished-piece photo, on qc_submitted. The buyer sees it. */
+    photoAssetId: fkOptional("photo_asset_id"),
+    createdAt: createdAt(),
+  },
+  (t) => [index("job_events_job_idx").on(t.jobId, t.createdAt)],
 );
 
 // -----------------------------------------------------------------------------
@@ -915,6 +941,9 @@ export const ledgerAccountKindEnum = pgEnum("ledger_account_kind", [
 
 export const ledgerEntryKindEnum = pgEnum("ledger_entry_kind", [
   "sale",
+  /** The producer earned a job's payout by shipping it. */
+  "production",
+  "refund",
   "payout",
   "adjustment",
 ]);
@@ -955,6 +984,38 @@ export const ledgerEntries = pgTable(
 );
 
 // -----------------------------------------------------------------------------
+// 25. refunds — one row per Stripe refund, however it was started
+// -----------------------------------------------------------------------------
+
+export const refundCauseEnum = pgEnum("refund_cause", [
+  /** The buyer changed their mind, or the store owner agreed to it. */
+  "request",
+  /** Our production or shipping fault. The store keeps its credit. */
+  "defect",
+  /** Started in the Stripe dashboard, which doesn't say. Treated as a request. */
+  "unspecified",
+]);
+
+export const refunds = pgTable(
+  "refunds",
+  {
+    id: id(),
+    orderId: fkRequired("order_id"),
+    stripeRefundId: text("stripe_refund_id").notNull(),
+    amountCents: cents("amount_cents"),
+    cause: refundCauseEnum("cause").notNull(),
+    /** The bank returned it: the money is back with us, not the buyer. */
+    failed: boolean("failed").notNull().default(false),
+    actor: text("actor").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("refunds_stripe_uniq").on(t.stripeRefundId),
+    index("refunds_order_idx").on(t.orderId),
+  ],
+);
+
+// -----------------------------------------------------------------------------
 // Type exports
 // -----------------------------------------------------------------------------
 
@@ -978,7 +1039,10 @@ export type Cart = typeof carts.$inferSelect;
 export type CartItem = typeof cartItems.$inferSelect;
 export type Order = typeof orders.$inferSelect;
 export type OrderItem = typeof orderItems.$inferSelect;
-export type ProductionStage = typeof productionStages.$inferSelect;
+export type Job = typeof jobs.$inferSelect;
+export type JobState = Job["state"];
+export type JobEvent = typeof jobEvents.$inferSelect;
+export type Refund = typeof refunds.$inferSelect;
 export type WebhookEvent = typeof webhookEvents.$inferSelect;
 export type ProductCategoryRow = typeof productCategories.$inferSelect;
 export type NewProductCategoryRow = typeof productCategories.$inferInsert;

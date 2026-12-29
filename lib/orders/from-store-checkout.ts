@@ -24,11 +24,13 @@ import {
   storeCheckouts,
   storeProducts,
 } from "@/drizzle/schema";
+import { createJob } from "@/lib/jobs/transitions";
 import { postLedgerTransaction, salePosting } from "@/lib/ledger/post";
 import {
   announceOrderPaid,
   ensureCustomer,
   findOrderIdByPaymentIntent,
+  newTrackingToken,
   nextOrderNumber,
   paymentIntentId,
   shippingAddressFrom,
@@ -100,6 +102,7 @@ export async function recordStoreOrder(
       id: orderId,
       customerId,
       orderNumber,
+      trackingToken: newTrackingToken(),
       storeId: checkout.storeId,
       status: "paid",
       subtotalCents,
@@ -170,7 +173,12 @@ export async function recordStoreOrder(
           ...(serials.length > 0 ? { serials, editionSize: sp.editionSize } : {}),
         },
         customizationSnapshot: sp.designSnapshot ?? null,
-        productionStatus: "pending",
+      });
+      await createJob(tx, {
+        orderItemId,
+        payoutCents: producerPayoutCents,
+        paidAt: now,
+        leadTimeDays: blank.product.leadTimeDays,
       });
       if (serials.length > 0) {
         await tx.insert(editionSerials).values(
